@@ -43,7 +43,7 @@ mod tests {
         assert_eq!(doc.roms.len(), 1);
         let rom = &doc.roms[0];
         assert_eq!(rom.romid.as_ref().unwrap().xml_id.as_deref(), Some("EMPTY"));
-        assert!(rom.tables.is_empty());
+        assert_eq!(rom.tables, []);
     }
 
     #[test]

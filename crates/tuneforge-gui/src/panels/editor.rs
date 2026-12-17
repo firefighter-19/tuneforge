@@ -14,8 +14,9 @@ use tuneforge_core::{Address, Endian};
 use tuneforge_defs::{
     parse_file, resolve, CompiledScaling, ResolvedRom, ResolvedTable, StorageType, TableKind,
 };
-use tuneforge_rom::{encode_cells, subaru_classic, RomImage};
+use tuneforge_rom::{diff, encode_cells, subaru_classic, RomImage};
 
+use crate::panels::compare::{self, CachedDiff};
 use crate::panels::surface;
 
 #[derive(Default)]
@@ -41,6 +42,10 @@ pub struct EditorPanel {
     surface_window_open: bool,
     /// Ракурс 3D-поверхности (yaw/pitch).
     surface_view: surface::SurfaceView,
+    /// Открыто ли окно со списком отличий от `compare_rom`.
+    differences_open: bool,
+    /// Отличия от `compare_rom`. `None`, если сравнивать нечего или не по чему.
+    rom_diff: Option<CachedDiff>,
 }
 
 const MAX_UNDO_HISTORY: usize = 100;
@@ -286,6 +291,28 @@ impl EditorPanel {
         self.compare_rom = None;
         // Сбрасываем режим, чтобы Diff не висел без base.
         self.display_mode = DisplayMode::Values;
+        self.differences_open = false;
+    }
+
+    /// Пересчитать отличия от `compare_rom`, если с прошлого кадра что-то
+    /// поменялось. Проверка — это пара memcmp, поэтому её можно звать каждый кадр.
+    fn refresh_rom_diff(&mut self) {
+        let rom_def = self
+            .def
+            .as_ref()
+            .zip(self.selected_rom_id.as_ref())
+            .and_then(|(def, id)| def.roms.iter().find(|r| &r.xml_id == id));
+        let (Some(rom), Some(base), Some(rom_def)) = (&self.rom, &self.compare_rom, rom_def) else {
+            self.rom_diff = None;
+            return;
+        };
+        let fresh = self
+            .rom_diff
+            .as_ref()
+            .is_some_and(|d| d.is_fresh(&rom.rom, &base.rom, rom_def));
+        if !fresh {
+            self.rom_diff = Some(CachedDiff::new(&rom.rom, &base.rom, rom_def));
+        }
     }
 
     pub fn load_def(&mut self, path: PathBuf) {
@@ -307,9 +334,18 @@ impl EditorPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.handle_shortcuts(ui);
+        self.refresh_rom_diff();
         self.render_status(ui);
         self.render_changes_window(ui.ctx());
         self.render_surface_window(ui.ctx());
+        if self.differences_open {
+            compare::differences_window(
+                ui.ctx(),
+                &mut self.differences_open,
+                self.rom_diff.as_ref(),
+                &mut self.selected_table_name,
+            );
+        }
 
         egui::SidePanel::left("editor-sidebar")
             .min_width(220.0)
@@ -659,6 +695,13 @@ impl EditorPanel {
                 ui.label("Show:");
                 ui.selectable_value(&mut self.display_mode, DisplayMode::Values, "Values");
                 ui.selectable_value(&mut self.display_mode, DisplayMode::Diff, "Diff");
+                ui.separator();
+                let label = self.rom_diff.as_ref().map_or_else(
+                    || "Differences".into(),
+                    |d| format!("Differences: {}", d.entry_count()),
+                );
+                ui.toggle_value(&mut self.differences_open, label)
+                    .on_hover_text("List everything that differs from the base ROM");
             });
         }
 
@@ -721,6 +764,7 @@ impl EditorPanel {
         let rom_state = self.rom.as_mut();
         let def_state = self.def.as_ref();
         let compare_rom = self.compare_rom.as_ref().map(|r| &r.rom);
+        let rom_diff = self.rom_diff.as_ref();
         let rom_id = self.selected_rom_id.as_deref();
         let table_name = self.selected_table_name.as_deref();
         let mode = self.display_mode;
@@ -781,11 +825,15 @@ impl EditorPanel {
                 Some(TableKind::StaticXAxis | TableKind::StaticYAxis) => {
                     render_static_axis(ui, table);
                 }
+                Some(TableKind::Switch | TableKind::BitwiseSwitch) if mode == DisplayMode::Diff => {
+                    let change = rom_diff.and_then(|d| d.table(&table.name));
+                    ui.label(change.map_or_else(|| "No difference".into(), compare::describe));
+                }
                 Some(TableKind::Switch) => {
-                    render_switch(ui, &mut rom_state.rom, undo_log, table);
+                    render_switch(ui, &mut rom_state.rom, undo_log, compare_rom, table);
                 }
                 Some(TableKind::BitwiseSwitch) => {
-                    render_bitwise_switch(ui, &mut rom_state.rom, undo_log, table);
+                    render_bitwise_switch(ui, &mut rom_state.rom, undo_log, compare_rom, table);
                 }
                 None => {
                     ui.colored_label(
@@ -1543,6 +1591,7 @@ fn render_switch(
     ui: &mut egui::Ui,
     rom: &mut RomImage,
     undo_log: &mut UndoLog,
+    compare_rom: Option<&RomImage>,
     table: &ResolvedTable,
 ) {
     let Some(addr) = table.storage_address else {
@@ -1575,6 +1624,10 @@ fn render_switch(
         }
     };
 
+    // Состояние base-ROM, если оно отличается от текущего.
+    let base = compare_rom.and_then(|cr| cr.read(addr, first_size).ok());
+    let other_base = base.filter(|b| *b != current);
+
     let mut new_data: Option<Vec<u8>> = None;
     let mut matched = false;
     ui.vertical(|ui| {
@@ -1586,10 +1639,24 @@ fn render_switch(
             if selected {
                 matched = true;
             }
-            let response = ui.radio(selected, &state.name);
-            if response.clicked() && !selected {
-                new_data = Some(bytes);
-            }
+            ui.horizontal(|ui| {
+                let response = ui.radio(selected, &state.name);
+                if other_base == Some(bytes.as_slice()) {
+                    ui.colored_label(egui::Color32::LIGHT_BLUE, "← base");
+                }
+                if response.clicked() && !selected {
+                    new_data = Some(bytes);
+                }
+            });
+        }
+        if let Some(base) = other_base.filter(|b| diff::state_name(table, b).is_none()) {
+            ui.colored_label(
+                egui::Color32::LIGHT_BLUE,
+                format!(
+                    "Base bytes {} don't match any state",
+                    compare::hex_preview(base)
+                ),
+            );
         }
         if !matched {
             ui.colored_label(
@@ -1614,6 +1681,7 @@ fn render_bitwise_switch(
     ui: &mut egui::Ui,
     rom: &mut RomImage,
     undo_log: &mut UndoLog,
+    compare_rom: Option<&RomImage>,
     table: &ResolvedTable,
 ) {
     let Some(addr) = table.storage_address else {
@@ -1638,6 +1706,10 @@ fn render_bitwise_switch(
         }
     };
 
+    let base = compare_rom
+        .and_then(|cr| cr.read(addr, 1).ok())
+        .map(|b| b[0]);
+
     let mut new_value = current;
     ui.vertical(|ui| {
         for bit in &table.bits {
@@ -1660,16 +1732,23 @@ fn render_bitwise_switch(
             }
             let mask = 1u8 << pos;
             let mut on = (new_value & mask) != 0;
-            if ui
-                .checkbox(&mut on, format!("bit {} — {}", pos, bit.name))
-                .changed()
-            {
-                if on {
-                    new_value |= mask;
-                } else {
-                    new_value &= !mask;
+            let other_base = base.map(|b| (b & mask) != 0).filter(|&b| b != on);
+            let label = format!("bit {} — {}", pos, bit.name);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, label).changed() {
+                    if on {
+                        new_value |= mask;
+                    } else {
+                        new_value &= !mask;
+                    }
                 }
-            }
+                if let Some(base) = other_base {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_BLUE,
+                        format!("← base: {}", compare::on_off(base)),
+                    );
+                }
+            });
         }
     });
 
@@ -1701,7 +1780,7 @@ fn to_real(scaling: Option<&CompiledScaling>, value: f64) -> f64 {
     scaling.map_or(value, |c| c.to_real(value))
 }
 
-fn precision_from_format(format: Option<&str>) -> usize {
+pub(super) fn precision_from_format(format: Option<&str>) -> usize {
     let Some(f) = format else { return 2 };
     let Some(idx) = f.find('.') else { return 0 };
     f[idx + 1..]
@@ -2122,5 +2201,315 @@ mod save_tests {
         assert_eq!(std::fs::read(&path).unwrap().len(), 16);
 
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use super::*;
+    use tuneforge_defs::parse_str;
+
+    const DEF: &str = r#"
+    <roms>
+      <rom>
+        <romid>
+          <xmlid>TEST0001</xmlid>
+          <internalidaddress>0</internalidaddress>
+          <internalidstring>TEST0001</internalidstring>
+        </romid>
+        <table type="Switch" name="(P0420) CAT EFFICIENCY" category="DTC" sizey="1" storageaddress="0x10">
+          <state name="on" data="01"/>
+          <state name="off" data="00"/>
+        </table>
+        <table type="BitwiseSwitch" name="Flags" category="Misc" sizey="1" storageaddress="0x12">
+          <bit name="CEL" position="0"/>
+          <bit name="Purge" position="1"/>
+        </table>
+      </rom>
+    </roms>
+    "#;
+
+    const P0420: &str = "(P0420) CAT EFFICIENCY";
+
+    fn stock() -> Vec<u8> {
+        let mut b = vec![0u8; 0x50];
+        b[0..8].copy_from_slice(b"TEST0001");
+        b[0x10] = 1;
+        b
+    }
+
+    /// Заводской образ с правками `(адрес, байт)`.
+    fn edited(edits: &[(usize, u8)]) -> Vec<u8> {
+        let mut b = stock();
+        for &(at, byte) in edits {
+            b[at] = byte;
+        }
+        b
+    }
+
+    fn panel(current: Vec<u8>, base: Vec<u8>) -> EditorPanel {
+        let state = |name: &str, b| RomState::new(name.into(), RomImage::from_bytes(b));
+        EditorPanel {
+            rom: Some(state("mine.bin", current)),
+            compare_rom: Some(state("stock.bin", base)),
+            def: Some(DefState {
+                path: "defs.xml".into(),
+                roms: resolve(&parse_str(DEF).unwrap()).unwrap(),
+            }),
+            selected_rom_id: Some("TEST0001".into()),
+            ..EditorPanel::default()
+        }
+    }
+
+    /// Отрисовка панели в памяти, без окна.
+    struct Screen {
+        ctx: egui::Context,
+        /// Видимые тексты последнего кадра и где они нарисованы.
+        texts: Vec<(String, egui::Rect)>,
+    }
+
+    impl Screen {
+        fn show(panel: &mut EditorPanel) -> Self {
+            let mut screen = Self {
+                ctx: egui::Context::default(),
+                texts: Vec::new(),
+            };
+            // Окнам и сеткам egui нужен лишний кадр, чтобы узнать свой размер.
+            for _ in 0..3 {
+                screen.frame(panel, Vec::new());
+            }
+            screen
+        }
+
+        fn frame(&mut self, panel: &mut EditorPanel, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| panel.ui(ui));
+            });
+            self.texts.clear();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, clipped.clip_rect, &mut self.texts);
+            }
+        }
+
+        fn has(&self, text: &str) -> bool {
+            self.texts.iter().any(|(t, _)| t.contains(text))
+        }
+
+        /// Где нарисован `text` на одной строке с `neighbour`: так название
+        /// таблицы в списке отличий не путается с деревом таблиц слева.
+        fn on_row_with(&self, text: &str, neighbour: &str) -> egui::Pos2 {
+            let row = |wanted: &str| {
+                self.texts
+                    .iter()
+                    .filter(|(t, _)| t == wanted)
+                    .map(|(_, r)| r.center())
+                    .collect::<Vec<_>>()
+            };
+            let neighbours = row(neighbour);
+            row(text)
+                .into_iter()
+                .find(|p| neighbours.iter().any(|n| (n.y - p.y).abs() < 4.0))
+                .unwrap_or_else(|| panic!("`{text}` next to `{neighbour}` not found"))
+        }
+
+        fn click(&mut self, panel: &mut EditorPanel, pos: egui::Pos2) {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(panel, vec![egui::Event::PointerMoved(pos)]);
+            self.frame(panel, vec![button(true)]);
+            self.frame(panel, vec![button(false)]);
+        }
+    }
+
+    fn collect_texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect_texts(s, clip, out);
+                }
+            }
+            egui::Shape::Text(t) => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                if clip.intersects(rect) {
+                    out.push((t.galley.text().to_owned(), rect));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn differences_window_lists_trouble_codes_and_unmapped_bytes() {
+        let mine = edited(&[(0x10, 0), (0x48, 0x25), (0x49, 0x08)]);
+        let mut panel = panel(mine, stock());
+        panel.differences_open = true;
+        let screen = Screen::show(&mut panel);
+        screen.on_row_with(P0420, "on → off");
+        screen.on_row_with("0x48–0x49", "00 00 → 25 08");
+    }
+
+    #[test]
+    fn list_opens_clear_of_the_status_row_and_the_table_tree() {
+        let mut panel = panel(edited(&[(0x10, 0)]), stock());
+        panel.differences_open = true;
+        let screen = Screen::show(&mut panel);
+        let rect = |text: &str| screen.texts.iter().find(|(t, _)| t == text).unwrap().1;
+        let title = rect("Differences from base ROM");
+        assert!(title.top() > rect("Differences: 1").bottom());
+        // Заголовок по центру окна, поэтому край проверяем по его содержимому.
+        let list = rect("base → open ROM. Click a table to open it.");
+        assert!(list.left() > rect("Flags").right());
+    }
+
+    #[test]
+    fn status_row_counts_differences() {
+        let mut panel = panel(edited(&[(0x10, 0), (0x48, 0x25)]), stock());
+        let screen = Screen::show(&mut panel);
+        assert!(screen.has("Differences: 2"));
+    }
+
+    #[test]
+    fn clicking_a_difference_opens_its_table() {
+        let mut panel = panel(edited(&[(0x10, 0)]), stock());
+        panel.differences_open = true;
+        let mut screen = Screen::show(&mut panel);
+        let row = screen.on_row_with(P0420, "on → off");
+        screen.click(&mut panel, row);
+        assert_eq!(panel.selected_table_name.as_deref(), Some(P0420));
+    }
+
+    #[test]
+    fn differences_follow_edits_of_the_open_rom() {
+        let mut panel = panel(stock(), stock());
+        panel.differences_open = true;
+        let mut screen = Screen::show(&mut panel);
+        assert!(screen.has("Differences: 0"));
+
+        let rom = &mut panel.rom.as_mut().unwrap().rom;
+        rom.write(Address::new(0x10), &[0]).unwrap();
+        screen.frame(&mut panel, Vec::new());
+        assert!(screen.has("on → off"));
+    }
+
+    #[test]
+    fn base_rom_of_another_calibration_is_flagged() {
+        let mut other = stock();
+        other[0..8].copy_from_slice(b"OTHER002");
+        let mut panel = panel(stock(), other);
+        panel.differences_open = true;
+        assert!(Screen::show(&mut panel).has("Base ROM is not TEST0001"));
+    }
+
+    #[test]
+    fn switch_marks_the_base_state_when_it_differs() {
+        let mut changed = panel(edited(&[(0x10, 0)]), stock());
+        changed.selected_table_name = Some(P0420.into());
+        Screen::show(&mut changed).on_row_with("on", "← base");
+
+        let mut same = panel(stock(), stock());
+        same.selected_table_name = Some(P0420.into());
+        assert!(!Screen::show(&mut same).has("← base"));
+    }
+
+    #[test]
+    fn switch_in_diff_mode_shows_the_change_and_cannot_be_edited() {
+        let mut panel = panel(edited(&[(0x10, 0)]), stock());
+        panel.selected_table_name = Some(P0420.into());
+        panel.display_mode = DisplayMode::Diff;
+        let mut screen = Screen::show(&mut panel);
+        let pos = screen
+            .texts
+            .iter()
+            .find(|(t, _)| t == "on → off")
+            .expect("the change is shown instead of radio buttons")
+            .1
+            .center();
+        screen.click(&mut panel, pos);
+        assert!(!panel.is_dirty());
+        assert!(!screen.has("← base"));
+    }
+
+    #[test]
+    fn bitwise_switch_marks_only_bits_that_differ_from_base() {
+        // CEL взведён в обоих образах, Purge — только в открытом.
+        let mut panel = panel(edited(&[(0x12, 0b11)]), edited(&[(0x12, 0b01)]));
+        panel.selected_table_name = Some("Flags".into());
+        let screen = Screen::show(&mut panel);
+        screen.on_row_with("bit 1 — Purge", "← base: off");
+        assert!(!screen.has("← base: on"), "CEL is the same in both ROMs");
+    }
+
+    #[test]
+    fn bitwise_switch_in_diff_mode_lists_only_flipped_bits() {
+        let mut panel = panel(edited(&[(0x12, 0b10)]), stock());
+        panel.selected_table_name = Some("Flags".into());
+        panel.display_mode = DisplayMode::Diff;
+        assert!(Screen::show(&mut panel).has("Purge: off → on"));
+    }
+
+    #[test]
+    fn unchanged_switch_in_diff_mode_says_so() {
+        let mut panel = panel(stock(), stock());
+        panel.selected_table_name = Some(P0420.into());
+        panel.display_mode = DisplayMode::Diff;
+        assert!(Screen::show(&mut panel).has("No difference"));
+    }
+
+    #[test]
+    fn switch_shows_base_bytes_that_match_no_state() {
+        let mut panel = panel(stock(), edited(&[(0x10, 0x7F)]));
+        panel.selected_table_name = Some(P0420.into());
+        let screen = Screen::show(&mut panel);
+        assert!(screen.has("Base bytes 7F don't match any state"));
+    }
+
+    #[test]
+    fn rom_size_mismatch_is_flagged() {
+        let mut panel = panel(stock(), stock()[..0x40].to_vec());
+        panel.differences_open = true;
+        assert!(Screen::show(&mut panel).has("ROM sizes differ (64 and 80 bytes)"));
+    }
+
+    #[test]
+    fn long_list_of_unmapped_areas_is_cut_and_says_so() {
+        // Каждый второй байт другой → 500 отдельных участков.
+        let mut base = stock();
+        base.resize(0x50 + 1000, 0);
+        let mut mine = base.clone();
+        mine.iter_mut().skip(0x50).step_by(2).for_each(|b| *b = 1);
+        let mut panel = panel(mine, base);
+        panel.differences_open = true;
+        let screen = Screen::show(&mut panel);
+        assert!(screen.has("Outside known tables (500, first 200 shown)"));
+    }
+
+    #[test]
+    fn list_asks_for_a_definition_when_none_is_selected() {
+        let mut panel = panel(edited(&[(0x10, 0)]), stock());
+        panel.differences_open = true;
+        panel.selected_rom_id = None;
+        assert!(Screen::show(&mut panel).has("pick the ROM ID"));
+    }
+
+    #[test]
+    fn closing_the_compare_rom_closes_the_list() {
+        let mut panel = panel(edited(&[(0x10, 0)]), stock());
+        panel.differences_open = true;
+        panel.clear_compare_rom();
+        let screen = Screen::show(&mut panel);
+        assert!(!screen.has("on → off"));
+        assert!(!panel.differences_open);
     }
 }

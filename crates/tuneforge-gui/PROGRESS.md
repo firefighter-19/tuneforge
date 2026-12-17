@@ -136,10 +136,12 @@ Desktop GUI на `eframe`/`egui`: открыть ROM, выбрать опред�
 | File → Open/Close Compare ROM menu items      | `CompareImagesForm`-menu | `app.rs` File-меню                  |   ✅   |
 | Подсветка отличий в таблицах (bg color)       | `Table.compare` + bg     | `render_cell` + `diff_bg`           |   ✅   |
 | Diff-режим: показывать ΔX                     | toggle в Compare-form    | `DisplayMode::{Values,Diff}` toggle |   ✅   |
+| Сравнение switch-таблиц (коды ошибок)         | `Table.compare`          | `← base` у состояния + Diff-режим   |   ✅   |
+| Общий список отличий (+ байты вне таблиц)     | `CompareImagesForm`      | `panels/compare.rs`, `tuneforge_rom::diff` | ✅ |
 | Threshold для «значимого» отличия             | `Settings.compareSensitivity` | EPSILON 1e-9 в `diff_bg`       |  🟡 hardcoded |
 | Подсветка таблиц в дереве (есть/нет изменений)| `RomTree.markChanged`    | —                                   |   ❌   |
 | Процентный режим diff (%)                     | toggle в Compare-form    | —                                   |   ❌   |
-| Сравнение axes                                | `Table.compare`          | —                                   |   ❌   |
+| Сравнение axes                                | `Table.compare`          | в списке отличий; в сетке не подсвечены |  🟡   |
 | Экспорт diff-отчёта                           | `CompareImagesForm` save | —                                   |   ❌   |
 
 ### Логгер UI (нужен ли отдельный layout?)

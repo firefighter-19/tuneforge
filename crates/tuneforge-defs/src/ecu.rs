@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn empty_data_is_ok() {
-        assert!(state("").data_bytes().unwrap().is_empty());
-        assert!(state("   ").data_bytes().unwrap().is_empty());
+        assert_eq!(state("").data_bytes().unwrap(), []);
+        assert_eq!(state("   ").data_bytes().unwrap(), []);
     }
 }
