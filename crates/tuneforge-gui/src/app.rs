@@ -65,8 +65,22 @@ impl UnsavedGuard {
     }
 }
 
+/// Шрифты приложения: стандартные, плюс `Hack` запасным для обычного текста.
+/// В `Ubuntu-Light` и emoji-шрифтах egui нет стрелок (`→`), и без запасного
+/// шрифта они рисуются пустыми квадратами.
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("Hack".into());
+    fonts
+}
+
 impl App {
-    pub fn new(_cc: &CreationContext<'_>) -> Self {
+    pub fn new(cc: &CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_fonts(fonts());
         Self {
             active: Tab::Editor,
             editor: EditorPanel::default(),
@@ -332,5 +346,23 @@ mod guard_tests {
         let p = PathBuf::from("/tmp/tune.bin");
         assert!(!g.guard(PendingAction::OpenRom(p.clone()), true));
         assert_eq!(g.take(), Some(PendingAction::OpenRom(p)));
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    /// Символ, которого нет в шрифте, egui молча рисует пустым квадратом.
+    #[test]
+    fn arrows_and_markers_have_glyphs() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::fonts());
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let text = egui::FontId::proportional(14.0);
+        for symbol in ['→', '←', '●', '▾', '–', '…'] {
+            assert!(
+                ctx.fonts(|f| f.has_glyph(&text, symbol)),
+                "no glyph for {symbol}"
+            );
+        }
     }
 }
