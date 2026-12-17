@@ -124,7 +124,7 @@ fn table_lists_only_changed_cells_in_real_units() {
             current: 725.0,
         }]
     );
-    assert!(t.axes.is_empty());
+    assert_eq!(t.axes, []);
 }
 
 #[test]

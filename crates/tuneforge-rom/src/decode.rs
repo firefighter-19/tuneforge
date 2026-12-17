@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn zero_count_returns_empty() {
         let v = decode_cells(&[], StorageType::UInt16, Endian::Big, 0).unwrap();
-        assert!(v.is_empty());
+        assert_eq!(v, []);
     }
 
     #[test]
