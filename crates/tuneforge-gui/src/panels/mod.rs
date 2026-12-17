@@ -1,3 +1,4 @@
+pub mod compare;
 pub mod editor;
 pub mod logger;
 pub mod surface;
