@@ -117,7 +117,7 @@
 | `RomID` структура (xml_id + ecu_id + …)       | `RomID.java`           | (живёт в `tuneforge-defs::RomId`) | ✅ |
 | User-level (1=Beginner..5=Developer) фильтр   | `UserLevelException`   | — (есть поле в `ResolvedTable`, не применяется) | 🟡 |
 | Presets (готовые значения для switch)          | `PresetManager`        | —                           |   ❌   |
-| Compare two ROMs                              | `CompareImagesForm`    | — (это GUI-фича, не rom)    |   ❌   |
+| Compare two ROMs                              | `CompareImagesForm`    | `diff::compare`             |   ✅   |
 
 ## Поведенческие особенности, проверенные на реальной прошивке (Slice 22)
 

@@ -4,6 +4,7 @@
 
 pub mod checksum;
 pub mod decode;
+pub mod diff;
 pub mod error;
 pub mod image;
 pub mod table;

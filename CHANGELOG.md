@@ -9,8 +9,23 @@ include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **List of all differences in Compare mode** — the new `Differences: N`
+  button next to `Values` / `Diff` lists every table that differs from the
+  base ROM, grouped by category, with a short `base → open ROM` summary.
+  Changed axes and bytes outside any known table are listed too, so nothing
+  that differs is left out. Click a table to open it. The list warns when
+  either ROM is not the calibration the selected definition describes.
+- **Trouble codes and other switches are compared** — `Switch` and
+  `BitwiseSwitch` tables used to ignore the base ROM. They now mark the base
+  state, and `Diff` mode shows the change (`on → off`) and is read-only.
+- `tuneforge_rom::diff` — the comparison itself, usable without the GUI.
+
 ### Fixed
 
+- Arrows (`→`, `←`) and the `●` / `▾` markers in the GUI were drawn as empty
+  boxes.
 - Reading trouble codes (`dtc-can` and `ECU → Read DTCs…`) no longer fails on
   ECUs that ignore the permanent-code request (Mode 0x0A), such as the 2007
   Forester XT. Stored and pending codes are shown, and permanent codes are
