@@ -783,10 +783,11 @@ impl EcuToolsPanel {
                         ui.add_space(6.0);
                         render_dtc_section(ui, "Pending", &report.pending, false);
                         ui.add_space(6.0);
-                        render_dtc_section(ui, "Permanent", &report.permanent, true);
+                        render_permanent_section(ui, report.permanent.as_deref());
                         ui.add_space(10.0);
-                        let total =
-                            report.stored.len() + report.pending.len() + report.permanent.len();
+                        let total = report.stored.len()
+                            + report.pending.len()
+                            + report.permanent.as_ref().map_or(0, Vec::len);
                         if total == 0 {
                             ui.colored_label(
                                 egui::Color32::from_rgb(0, 180, 0),
@@ -828,7 +829,7 @@ impl EcuToolsPanel {
                         ui.add_space(6.0);
                         render_dtc_section(ui, "Pending", &report.pending, false);
                         ui.add_space(6.0);
-                        render_dtc_section(ui, "Permanent", &report.permanent, true);
+                        render_permanent_section(ui, report.permanent.as_deref());
                         ui.add_space(10.0);
                         egui::Frame::group(ui.style())
                             .fill(egui::Color32::from_rgb(60, 50, 0))
@@ -1128,6 +1129,15 @@ fn render_dtc_section(ui: &mut egui::Ui, label: &str, codes: &[String], red: boo
     }
 }
 
+fn render_permanent_section(ui: &mut egui::Ui, codes: Option<&[String]>) {
+    match codes {
+        Some(codes) => render_dtc_section(ui, "Permanent", codes, true),
+        None => {
+            ui.weak("Permanent: no reply (older ECUs do not support this mode)");
+        }
+    }
+}
+
 fn dtc_worker(tx: mpsc::Sender<WorkerEvent>, _cancel: Arc<AtomicBool>) {
     let timeout = Duration::from_millis(1500);
     let mut tr = match open_tactrix_can() {
@@ -1243,4 +1253,41 @@ fn open_tactrix_can() -> anyhow::Result<tuneforge_io::tactrix::TactrixTransport>
     let mut tr = TactrixTransport::open(&cfg)?;
     tr.set_can_flow_control_filter(0x7E8, 0x7E0)?;
     Ok(tr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything the closure draws, as plain text.
+    fn drawn_text(mut draw: impl FnMut(&mut egui::Ui)) -> String {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push_str(text.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let output = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+        });
+        let mut out = String::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn unanswered_permanent_codes_are_not_shown_as_zero() {
+        let no_reply = drawn_text(|ui| render_permanent_section(ui, None));
+        assert!(no_reply.contains("no reply"), "{no_reply}");
+        assert!(!no_reply.contains("0 DTC(s)"), "{no_reply}");
+
+        let none_stored = drawn_text(|ui| render_permanent_section(ui, Some(&[])));
+        assert!(none_stored.contains("Permanent: 0 DTC(s)"), "{none_stored}");
+    }
 }

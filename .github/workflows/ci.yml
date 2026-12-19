@@ -67,6 +67,13 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      # orchestrator и ecu-tools компилируются только с feature-флагами, без них
+      # их тесты молча пропускаются.
+      - name: Run tests (full features)
+        run: |
+          cargo test --workspace \
+            --features tuneforge-cli/kernel-upload,tuneforge-gui/ecu-tools
+
       # Smoke-tests: бинарники должны хотя бы вывести `--help` без падения.
       # Не проверяет hardware-доступ (Tactrix не в CI), только что CLI
       # вообще запускается.
@@ -109,6 +116,11 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+
+      - name: Run tests (full features)
+        run: |
+          cargo test --workspace \
+            --features tuneforge-cli/kernel-upload,tuneforge-gui/ecu-tools
 
       - name: CLI smoke-test (--help)
         run: |

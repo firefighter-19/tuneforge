@@ -1329,12 +1329,16 @@ fn dtc_can_cmd(timeout: Duration) -> Result<()> {
     let mut tr = open_tactrix_can()?;
     let report = read_dtcs(&mut tr, timeout).context("read_dtcs failed")?;
     let sections = [
-        ("Stored DTCs (Mode 0x03)", &report.stored),
-        ("Pending DTCs (Mode 0x07)", &report.pending),
-        ("Permanent DTCs (Mode 0x0A)", &report.permanent),
+        ("Stored DTCs (Mode 0x03)", Some(&report.stored)),
+        ("Pending DTCs (Mode 0x07)", Some(&report.pending)),
+        ("Permanent DTCs (Mode 0x0A)", report.permanent.as_ref()),
     ];
     for (label, codes) in sections {
         eprintln!("\n=== {label} ===");
+        let Some(codes) = codes else {
+            eprintln!("  No reply (older ECUs do not support this mode)");
+            continue;
+        };
         if codes.is_empty() {
             eprintln!("  ECU reported 0 DTC(s):");
             eprintln!("    (нет кодов)");
