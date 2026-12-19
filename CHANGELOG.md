@@ -9,7 +9,12 @@ include breaking changes.
 
 ## [Unreleased]
 
-_Nothing yet — add items here as you land them._
+### Fixed
+
+- Reading trouble codes (`dtc-can` and `ECU → Read DTCs…`) no longer fails on
+  ECUs that ignore the permanent-code request (Mode 0x0A), such as the 2007
+  Forester XT. Stored and pending codes are shown, and permanent codes are
+  marked as `no reply`.
 
 ## [0.3.0] — 2026-05-25
 

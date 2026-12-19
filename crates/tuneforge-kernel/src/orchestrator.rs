@@ -247,8 +247,9 @@ pub struct DtcReport {
     /// Pending DTCs (Mode 0x07) — fault detected once but not confirmed yet.
     pub pending: Vec<String>,
     /// Permanent DTCs (Mode 0x0A) — ECU помнит даже после Mode 0x04 ClearDTC
-    /// до прохождения drive-cycle тестов.
-    pub permanent: Vec<String>,
+    /// до прохождения drive-cycle тестов. `None` — ECU не ответил: старые ECU
+    /// этот режим не знают (например, Forester XT 2007).
+    pub permanent: Option<Vec<String>>,
 }
 
 /// SAE J2012 кодирование DTC: 2 байта → 5-char string `P0301`, `C1234`, и т.п.
@@ -280,17 +281,17 @@ pub fn encode_dtc(hi: u8, lo: u8) -> String {
 ///
 /// Каждый mode даёт ответ `<SID|0x40> <count> <pair1_hi> <pair1_lo> ...`.
 /// `count` = число DTC-пар; для пустого ответа возвращается empty Vec.
+///
+/// Без ответа на 0x03 или 0x07 возвращается ошибка. Режим 0x0A необязательный:
+/// если ECU на него молчит, `permanent` = `None`, а остальные коды сохраняются.
 pub fn read_dtcs(tr: &mut dyn Transport, timeout: Duration) -> Result<DtcReport, KernelError> {
-    let mut report = DtcReport::default();
-    for (mode, target) in [
-        (0x03u8, &mut report.stored),
-        (0x07u8, &mut report.pending),
-        (0x0Au8, &mut report.permanent),
-    ] {
-        let codes = read_dtc_mode(tr, mode, timeout)?;
-        *target = codes;
-    }
-    Ok(report)
+    Ok(DtcReport {
+        stored: read_dtc_mode(tr, 0x03, timeout)?,
+        pending: read_dtc_mode(tr, 0x07, timeout)?,
+        permanent: read_dtc_mode(tr, 0x0A, timeout)
+            .inspect_err(|e| tracing::debug!("no permanent DTCs: {e}"))
+            .ok(),
+    })
 }
 
 /// Read one DTC mode (03/07/0A). Internal helper for [`read_dtcs`].
@@ -539,4 +540,48 @@ pub fn peek_ecu_info(tr: &mut dyn Transport, timeout: Duration) -> Result<EcuInf
     }
 
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuneforge_io::mock::MockTransport;
+
+    const TIMEOUT: Duration = Duration::from_millis(5);
+
+    /// Replies captured from a 2007 Forester XT, CAN ID 0x7E8 included.
+    const STORED: [u8; 12] = [
+        0x00, 0x00, 0x07, 0xE8, 0x43, 0x03, 0x01, 0x02, 0x01, 0x13, 0x02, 0x44,
+    ];
+    const PENDING: [u8; 8] = [0x00, 0x00, 0x07, 0xE8, 0x47, 0x01, 0x02, 0x44];
+
+    #[test]
+    fn keeps_stored_and_pending_codes_when_mode_0a_gets_no_reply() {
+        let mut ecu = MockTransport::with_responses([STORED.to_vec(), PENDING.to_vec()]);
+
+        let report = read_dtcs(&mut ecu, TIMEOUT).expect("stored and pending were answered");
+
+        assert_eq!(report.stored, ["P0102", "P0113", "P0244"]);
+        assert_eq!(report.pending, ["P0244"]);
+        assert_eq!(report.permanent, None);
+    }
+
+    #[test]
+    fn reads_permanent_codes_when_the_ecu_supports_them() {
+        let permanent = vec![0x00, 0x00, 0x07, 0xE8, 0x4A, 0x01, 0x01, 0x71];
+        let mut ecu = MockTransport::with_responses([STORED.to_vec(), PENDING.to_vec(), permanent]);
+
+        let report = read_dtcs(&mut ecu, TIMEOUT).expect("all modes were answered");
+
+        assert_eq!(report.permanent, Some(vec!["P0171".to_string()]));
+    }
+
+    #[test]
+    fn missing_stored_or_pending_reply_is_an_error() {
+        let mut silent = MockTransport::new();
+        assert!(read_dtcs(&mut silent, TIMEOUT).is_err());
+
+        let mut only_stored = MockTransport::with_responses([STORED.to_vec()]);
+        assert!(read_dtcs(&mut only_stored, TIMEOUT).is_err());
+    }
 }
