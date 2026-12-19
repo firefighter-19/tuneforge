@@ -144,7 +144,7 @@ fn concrete_ecu_can_be_found_by_hex_id() {
     assert_eq!(ecu.name, "MY99/00 Impreza 2.0 Turbo/WRX/GT (EURO)");
     assert_eq!(ecu.kind.as_deref(), Some("AE800"));
     assert_eq!(ecu.include.as_deref(), Some("ssmbase16"));
-    assert!(ecu.parameters.is_empty());
+    assert_eq!(ecu.parameters, []);
 }
 
 #[test]

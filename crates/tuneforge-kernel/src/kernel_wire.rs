@@ -330,7 +330,7 @@ mod tests {
     fn dump_blocks_zero_count_is_empty_ok() {
         let mut mock = MockTransport::with_responses(Vec::<Vec<u8>>::new());
         let data = dump_blocks(&mut mock, DumpArea::Rom, 0x0000, 0, t()).unwrap();
-        assert!(data.is_empty());
+        assert_eq!(data, []);
     }
 
     #[test]

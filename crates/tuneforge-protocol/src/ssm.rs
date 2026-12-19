@@ -436,7 +436,7 @@ mod tests {
 
         assert_eq!(init.ssm_id, [0xAA, 0xBB, 0xCC]);
         assert_eq!(&init.rom_id, b"AB123");
-        assert!(init.capabilities.is_empty());
+        assert_eq!(init.capabilities, []);
 
         let expected_request = build_request(Command::EcuInit, &[]);
         assert_eq!(t.last_write(), Some(expected_request.as_slice()));
@@ -603,8 +603,8 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        assert!(bytes.is_empty());
-        assert!(t.writes().is_empty());
+        assert_eq!(bytes, []);
+        assert_eq!(t.writes().len(), 0);
     }
 
     #[test]

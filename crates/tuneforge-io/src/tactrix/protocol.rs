@@ -306,7 +306,7 @@ mod tests {
                 payload,
                 ..
             } => {
-                assert!(payload.is_empty());
+                assert_eq!(payload, []);
             }
             other => panic!("expected RxEnd, got {other:?}"),
         }
